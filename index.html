@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Quran Reader</title>
+<style>
+  :root { --bg:#141210; --panel:#1e1b17; --accent:#c9a24b; --text:#efe7d6; --muted:#9a9184; }
+  * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; background:var(--bg); color:var(--text); font-family:system-ui,"Segoe UI",Tahoma,sans-serif; overflow:hidden; }
+
+  #stage { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; touch-action:none; }
+  #page { max-width:100%; max-height:100%; height:100%; width:auto; object-fit:contain; user-select:none; -webkit-user-drag:none; transition:transform .26s ease, opacity .26s ease; will-change:transform; }
+  #page.slide { transition:none; }
+  #page.out-left  { transform:translateX(-110%); opacity:.2; }
+  #page.out-right { transform:translateX(110%);  opacity:.2; }
+
+  /* tap/click zones */
+  .zone { position:absolute; top:0; bottom:0; width:33%; z-index:5; }
+  .zone.left { left:0; } .zone.right { right:0; }
+
+  #counter { position:fixed; bottom:12px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,.55); color:var(--text); padding:5px 14px; border-radius:20px; font-size:13px; z-index:8; pointer-events:none; letter-spacing:.5px; }
+
+  #hint { position:fixed; top:8px; left:50%; transform:translateX(-50%); color:var(--muted); font-size:12px; z-index:8; pointer-events:none; opacity:.8; transition:opacity .4s; }
+
+  /* sidebar */
+  #sidebar { position:fixed; top:0; left:0; right:0; max-height:80vh; background:var(--panel); border-bottom:2px solid var(--accent); transform:translateY(-102%); transition:transform .28s ease; z-index:20; display:flex; flex-direction:column; box-shadow:0 10px 40px rgba(0,0,0,.6); }
+  #sidebar.open { transform:translateY(0); }
+  #sbhead { display:flex; align-items:center; gap:10px; padding:14px 16px; border-bottom:1px solid #2c2822; }
+  #sbhead h1 { font-size:16px; color:var(--accent); font-weight:600; flex:1; }
+  #search { flex:2; background:#14110d; border:1px solid #33302a; color:var(--text); padding:8px 12px; border-radius:8px; font-size:14px; }
+  #close { background:none; border:none; color:var(--muted); font-size:22px; cursor:pointer; padding:0 6px; }
+  #list { overflow-y:auto; padding:6px 0; }
+  .row { display:flex; align-items:center; gap:12px; padding:11px 18px; cursor:pointer; border-bottom:1px solid #232019; }
+  .row:hover, .row.active { background:#2a251d; }
+  .num { min-width:30px; height:30px; display:flex; align-items:center; justify-content:center; border:1px solid var(--accent); border-radius:50%; color:var(--accent); font-size:12px; flex-shrink:0; }
+  .names { flex:1; display:flex; flex-direction:column; }
+  .ar { font-size:17px; } .en { font-size:12px; color:var(--muted); }
+  .pg { font-size:12px; color:var(--muted); }
+
+  body.night { background:#000; }
+  body.night #page { filter:invert(1) hue-rotate(180deg); }
+  #night { position:fixed; bottom:12px; right:12px; z-index:9; width:42px; height:42px; border-radius:50%; border:1px solid #33302a; background:rgba(0,0,0,.55); color:var(--accent); font-size:20px; cursor:pointer; display:flex; align-items:center; justify-content:center; }
+
+  #handle { position:fixed; top:0; left:50%; transform:translateX(-50%); width:70px; height:22px; background:var(--panel); border:1px solid #33302a; border-top:none; border-radius:0 0 12px 12px; z-index:15; display:flex; align-items:center; justify-content:center; cursor:pointer; }
+  #handle::before { content:""; width:34px; height:4px; background:var(--muted); border-radius:2px; }
+  #backdrop { position:fixed; inset:0; background:rgba(0,0,0,.5); opacity:0; pointer-events:none; transition:opacity .28s; z-index:18; }
+  #backdrop.show { opacity:1; pointer-events:auto; }
+
+  @media (min-width:900px){ #sidebar{ left:auto; width:420px; } #hint{font-size:13px;} }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <img id="page" alt="page" draggable="false">
+    <div class="zone right" data-dir="prev"></div>
+    <div class="zone left" data-dir="next"></div>
+  </div>
+
+  <div id="handle" title="Chapters"></div>
+  <button id="night" title="Night mode">☾</button>
+  <div id="counter"></div>
+  <div id="hint">Swipe sideways to turn · swipe down for chapters</div>
+
+  <div id="backdrop"></div>
+  <aside id="sidebar">
+    <div id="sbhead">
+      <h1>Chapters</h1>
+      <input id="search" placeholder="Search surah / page…">
+      <button id="close">&times;</button>
+    </div>
+    <div id="list"></div>
+  </aside>
+
+<script>
+const TOTAL = 569;
+const src = n => `src/koran-${String(n).padStart(4,'0')}.webp`;
+
+// ponytail: page numbers scaled from the standard 604-page Madani mushaf to this
+// 569-page print. Approximate — edit any surah's `p` below to correct it exactly.
+const STD_TOTAL = 604;
+const SURAHS = [
+["الفاتحة","Al-Fatihah",1],["البقرة","Al-Baqarah",2],["آل عمران","Al-Imran",50],["النساء","An-Nisa",77],["المائدة","Al-Maidah",106],["الأنعام","Al-An'am",128],["الأعراف","Al-A'raf",151],["الأنفال","Al-Anfal",177],["التوبة","At-Tawbah",187],["يونس","Yunus",208],["هود","Hud",221],["يوسف","Yusuf",235],["الرعد","Ar-Ra'd",249],["إبراهيم","Ibrahim",255],["الحجر","Al-Hijr",262],["النحل","An-Nahl",267],["الإسراء","Al-Isra",282],["الكهف","Al-Kahf",293],["مريم","Maryam",305],["طه","Taha",312],["الأنبياء","Al-Anbiya",322],["الحج","Al-Hajj",332],["المؤمنون","Al-Mu'minun",342],["النور","An-Nur",350],["الفرقان","Al-Furqan",359],["الشعراء","Ash-Shu'ara",367],["النمل","An-Naml",377],["القصص","Al-Qasas",385],["العنكبوت","Al-Ankabut",396],["الروم","Ar-Rum",404],["لقمان","Luqman",411],["السجدة","As-Sajdah",415],["الأحزاب","Al-Ahzab",418],["سبأ","Saba",428],["فاطر","Fatir",434],["يس","Ya-Sin",440],["الصافات","As-Saffat",446],["ص","Sad",453],["الزمر","Az-Zumar",458],["غافر","Ghafir",467],["فصلت","Fussilat",477],["الشورى","Ash-Shura",483],["الزخرف","Az-Zukhruf",489],["الدخان","Ad-Dukhan",496],["الجاثية","Al-Jathiyah",499],["الأحقاف","Al-Ahqaf",502],["محمد","Muhammad",507],["الفتح","Al-Fath",511],["الحجرات","Al-Hujurat",515],["ق","Qaf",518],["الذاريات","Adh-Dhariyat",520],["الطور","At-Tur",523],["النجم","An-Najm",526],["القمر","Al-Qamar",528],["الرحمن","Ar-Rahman",531],["الواقعة","Al-Waqi'ah",534],["الحديد","Al-Hadid",537],["المجادلة","Al-Mujadilah",542],["الحشر","Al-Hashr",545],["الممتحنة","Al-Mumtahanah",549],["الصف","As-Saff",551],["الجمعة","Al-Jumu'ah",553],["المنافقون","Al-Munafiqun",554],["التغابن","At-Taghabun",556],["الطلاق","At-Talaq",558],["التحريم","At-Tahrim",560],["الملك","Al-Mulk",562],["القلم","Al-Qalam",564],["الحاقة","Al-Haqqah",566],["المعارج","Al-Ma'arij",568],["نوح","Nuh",570],["الجن","Al-Jinn",572],["المزمل","Al-Muzzammil",574],["المدثر","Al-Muddaththir",575],["القيامة","Al-Qiyamah",577],["الإنسان","Al-Insan",578],["المرسلات","Al-Mursalat",580],["النبأ","An-Naba",582],["النازعات","An-Nazi'at",583],["عبس","Abasa",585],["التكوير","At-Takwir",586],["الانفطار","Al-Infitar",587],["المطففين","Al-Mutaffifin",587],["الانشقاق","Al-Inshiqaq",589],["البروج","Al-Buruj",590],["الطارق","At-Tariq",591],["الأعلى","Al-A'la",591],["الغاشية","Al-Ghashiyah",592],["الفجر","Al-Fajr",593],["البلد","Al-Balad",594],["الشمس","Ash-Shams",595],["الليل","Al-Layl",595],["الضحى","Ad-Duha",596],["الشرح","Ash-Sharh",596],["التين","At-Tin",597],["العلق","Al-Alaq",597],["القدر","Al-Qadr",598],["البينة","Al-Bayyinah",598],["الزلزلة","Az-Zalzalah",599],["العاديات","Al-Adiyat",599],["القارعة","Al-Qari'ah",600],["التكاثر","At-Takathur",600],["العصر","Al-Asr",601],["الهمزة","Al-Humazah",601],["الفيل","Al-Fil",601],["قريش","Quraysh",602],["الماعون","Al-Ma'un",602],["الكوثر","Al-Kawthar",602],["الكافرون","Al-Kafirun",603],["النصر","An-Nasr",603],["المسد","Al-Masad",603],["الإخلاص","Al-Ikhlas",604],["الفلق","Al-Falaq",604],["الناس","An-Nas",604]
+].map(([ar,en,std],i)=>({no:i+1,ar,en,p:Math.min(TOTAL,Math.max(1,Math.round((std-1)*(TOTAL/STD_TOTAL))+1))}));
+
+let cur = 1;
+const img = document.getElementById('page');
+const stage = document.getElementById('stage');
+const counter = document.getElementById('counter');
+
+function render(){
+  cur = Math.min(TOTAL, Math.max(1, cur));
+  img.src = src(cur);
+  counter.textContent = `${cur} / ${TOTAL}`;
+  // preload neighbours
+  [cur-1,cur+1].forEach(n=>{ if(n>=1&&n<=TOTAL){ const im=new Image(); im.src=src(n);} });
+  markActive();
+  localStorage.setItem('quranPage', cur);
+}
+let animating=false;
+function turn(delta){
+  if(animating) return;
+  let t = cur + delta;
+  if(t<1) t = TOTAL; else if(t>TOTAL) t = 1;   // wrap around
+  animating=true;
+  const outCls = delta>0 ? 'out-left' : 'out-right';   // next slides out left
+  const inFrom = delta>0 ? 'out-right' : 'out-left';    // new enters from opposite
+  img.classList.add(outCls);
+  img.addEventListener('transitionend',function done(){
+    img.removeEventListener('transitionend',done);
+    cur = t; render();
+    img.classList.add('slide', inFrom);                // jump new page off-screen
+    img.classList.remove(outCls);
+    void img.offsetWidth;                               // reflow
+    img.classList.remove('slide', inFrom);             // animate to center
+    setTimeout(()=>{ animating=false; }, 260);
+  }, {once:false});
+}
+function goto(p){ cur=p; render(); closeSb(); }
+
+// ---- navigation: tap zones, keys, swipe ----
+document.querySelectorAll('.zone').forEach(z=>{
+  z.addEventListener('click',()=> turn(z.dataset.dir==='next'?1:-1));
+});
+addEventListener('keydown',e=>{
+  if(e.key==='ArrowLeft') turn(1);
+  else if(e.key==='ArrowRight') turn(-1);
+  else if(e.key==='ArrowDown') openSb();
+  else if(e.key==='ArrowUp'||e.key==='Escape') closeSb();
+});
+
+let sx=0, sy=0, tracking=false;
+stage.addEventListener('pointerdown',e=>{ sx=e.clientX; sy=e.clientY; tracking=true; });
+stage.addEventListener('pointerup',e=>{
+  if(!tracking) return; tracking=false;
+  const dx=e.clientX-sx, dy=e.clientY-sy;
+  if(Math.abs(dx)<40 && Math.abs(dy)<40) return; // treat as tap (zones handle it)
+  if(Math.abs(dx)>Math.abs(dy)){
+    turn(dx<0?1:-1); // swipe left => next page, swipe right => previous
+  } else if(dy>60){ openSb(); }
+});
+
+// ---- sidebar ----
+const sidebar=document.getElementById('sidebar');
+const backdrop=document.getElementById('backdrop');
+const list=document.getElementById('list');
+function openSb(){ sidebar.classList.add('open'); backdrop.classList.add('show'); markActive(); }
+function closeSb(){ sidebar.classList.remove('open'); backdrop.classList.remove('show'); }
+document.getElementById('handle').onclick=openSb;
+document.getElementById('close').onclick=closeSb;
+backdrop.onclick=closeSb;
+
+function buildList(filter=''){
+  const f=filter.trim().toLowerCase();
+  list.innerHTML='';
+  SURAHS.filter(s=> !f || s.ar.includes(f)||s.en.toLowerCase().includes(f)||String(s.p)===f)
+    .forEach(s=>{
+      const r=document.createElement('div');
+      r.className='row'; r.dataset.p=s.p;
+      r.innerHTML=`<span class="num">${s.no}</span><span class="names"><span class="ar">${s.ar}</span><span class="en">${s.en}</span></span><span class="pg">p.${s.p}</span>`;
+      r.onclick=()=>goto(s.p);
+      list.appendChild(r);
+    });
+}
+function markActive(){
+  let act=SURAHS[0];
+  for(const s of SURAHS) if(s.p<=cur) act=s; else break;
+  list.querySelectorAll('.row').forEach(r=>r.classList.toggle('active', +r.dataset.p===act.p));
+}
+document.getElementById('search').addEventListener('input',e=>buildList(e.target.value));
+
+// swipe up on sidebar to close
+sidebar.addEventListener('pointerdown',e=>{sy=e.clientY;});
+sidebar.addEventListener('pointerup',e=>{ if(e.clientY-sy<-60) closeSb(); });
+
+// hide hint after a bit
+setTimeout(()=>{ const h=document.getElementById('hint'); h.style.opacity=0; },4000);
+
+// ---- self check ----
+console.assert(src(1)==='src/koran-0001.webp' && src(569)==='src/koran-0569.webp', 'padding broken');
+console.assert(SURAHS.length===114 && SURAHS.every(s=>s.p>=1&&s.p<=TOTAL), 'surah mapping out of range');
+
+const nightBtn=document.getElementById('night');
+function setNight(on){ document.body.classList.toggle('night',on); nightBtn.textContent=on?'☀':'☾'; localStorage.setItem('quranNight',on?1:''); }
+nightBtn.onclick=()=>setNight(!document.body.classList.contains('night'));
+setNight(!!localStorage.getItem('quranNight'));
+
+buildList();
+cur = +localStorage.getItem('quranPage') || 1;
+render();
+</script>
+</body>
+</html>
